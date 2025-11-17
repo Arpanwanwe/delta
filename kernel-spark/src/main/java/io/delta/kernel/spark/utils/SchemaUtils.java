@@ -21,6 +21,7 @@ import io.delta.kernel.types.ArrayType;
 import io.delta.kernel.types.BinaryType;
 import io.delta.kernel.types.BooleanType;
 import io.delta.kernel.types.ByteType;
+import io.delta.kernel.types.CollationIdentifier;
 import io.delta.kernel.types.DataType;
 import io.delta.kernel.types.DateType;
 import io.delta.kernel.types.DecimalType;
@@ -54,8 +55,7 @@ public class SchemaUtils {
   public static org.apache.spark.sql.types.StructType convertKernelSchemaToSparkSchema(
       StructType kernelSchema) {
     requireNonNull(kernelSchema);
-    List<org.apache.spark.sql.types.StructField> fields = new ArrayList<>();
-
+    List fields = new ArrayList<>();
     for (StructField field : kernelSchema.fields()) {
       fields.add(
           new org.apache.spark.sql.types.StructField(
@@ -64,7 +64,6 @@ public class SchemaUtils {
               field.isNullable(),
               convertKernelFieldMetadataToSparkMetadata(field.getMetadata())));
     }
-
     return new org.apache.spark.sql.types.StructType(
         fields.toArray(new org.apache.spark.sql.types.StructField[0]));
   }
@@ -73,6 +72,12 @@ public class SchemaUtils {
   public static org.apache.spark.sql.types.DataType convertKernelDataTypeToSparkDataType(
       DataType kernelDataType) {
     requireNonNull(kernelDataType);
+    validateSupportedDataType(kernelDataType);
+    return convertKernelDataTypeToSparkDataTypeInternal(kernelDataType);
+  }
+
+  private static org.apache.spark.sql.types.DataType convertKernelDataTypeToSparkDataTypeInternal(
+      DataType kernelDataType) {
     if (kernelDataType instanceof StringType) {
       return DataTypes.StringType;
     } else if (kernelDataType instanceof BooleanType) {
@@ -103,19 +108,64 @@ public class SchemaUtils {
     } else if (kernelDataType instanceof ArrayType) {
       ArrayType kernelArray = (ArrayType) kernelDataType;
       return DataTypes.createArrayType(
-          convertKernelDataTypeToSparkDataType(kernelArray.getElementType()),
+          convertKernelDataTypeToSparkDataTypeInternal(kernelArray.getElementType()),
           kernelArray.containsNull());
     } else if (kernelDataType instanceof MapType) {
       MapType kernelMap = (MapType) kernelDataType;
       return DataTypes.createMapType(
-          convertKernelDataTypeToSparkDataType(kernelMap.getKeyType()),
-          convertKernelDataTypeToSparkDataType(kernelMap.getValueType()),
+          convertKernelDataTypeToSparkDataTypeInternal(kernelMap.getKeyType()),
+          convertKernelDataTypeToSparkDataTypeInternal(kernelMap.getValueType()),
           kernelMap.isValueContainsNull());
     } else if (kernelDataType instanceof StructType) {
       return convertKernelSchemaToSparkSchema((StructType) kernelDataType);
     } else {
-      // TODO: add variant type, this requires upgrading spark version dependency to 4.0
       throw new IllegalArgumentException("unsupported data type " + kernelDataType);
+    }
+  }
+
+  /**
+   * Validates that a data type is supported by the kernel-spark connector. Throws an
+   * IllegalArgumentException with a clear, user-friendly message if an unsupported type is
+   * encountered.
+   *
+   * <p>Currently unsupported types when reading tables via file path:
+   *
+   * <ul>
+   *   <li>String with non-default collation (must use default UTF8_BINARY collation)
+   *   <li>Time type (expected in future Spark versions)
+   * </ul>
+   *
+   * <p>Note: When reading tables through a catalog, these restrictions do not apply as Spark
+   * handles the actual table access.
+   *
+   * @throws IllegalArgumentException if an unsupported data type is found
+   */
+  private static void validateSupportedDataType(DataType dataType) {
+    if (dataType instanceof StringType) {
+      StringType stringType = (StringType) dataType;
+      CollationIdentifier collation = stringType.getCollationIdentifier();
+      if (!collation.isSparkUTF8BinaryCollation()) {
+        throw new IllegalArgumentException(
+            String.format(
+                "String columns with non-default collation are not supported in the "
+                    + "kernel-spark connector when reading tables via file path. "
+                    + "Found collation: %s. Please use the default UTF8_BINARY collation. "
+                    + "Note: When reading tables through a catalog, this restriction does not "
+                    + "apply.",
+                collation));
+      }
+    } else if (dataType instanceof ArrayType) {
+      ArrayType arrayType = (ArrayType) dataType;
+      validateSupportedDataType(arrayType.getElementType());
+    } else if (dataType instanceof MapType) {
+      MapType mapType = (MapType) dataType;
+      validateSupportedDataType(mapType.getKeyType());
+      validateSupportedDataType(mapType.getValueType());
+    } else if (dataType instanceof StructType) {
+      StructType structType = (StructType) dataType;
+      for (StructField field : structType.fields()) {
+        validateSupportedDataType(field.getDataType());
+      }
     }
   }
 
@@ -127,8 +177,7 @@ public class SchemaUtils {
   public static StructType convertSparkSchemaToKernelSchema(
       org.apache.spark.sql.types.StructType sparkSchema) {
     requireNonNull(sparkSchema);
-    List<StructField> kernelFields = new ArrayList<>();
-
+    List kernelFields = new ArrayList<>();
     for (org.apache.spark.sql.types.StructField field : sparkSchema.fields()) {
       kernelFields.add(
           new StructField(
@@ -137,7 +186,6 @@ public class SchemaUtils {
               field.nullable(),
               convertSparkMetadataToKernelFieldMetadata(field.metadata())));
     }
-
     return new StructType(kernelFields);
   }
 
@@ -194,9 +242,9 @@ public class SchemaUtils {
     }
   }
 
-  ///////////////////////////////
+  //////////////////////////////
   // Field Metadata Conversion //
-  ///////////////////////////////
+  //////////////////////////////
 
   /**
    * Converts Kernel FieldMetadata to Spark Metadata.
@@ -268,7 +316,6 @@ public class SchemaUtils {
     }
     io.delta.kernel.types.FieldMetadata.Builder builder =
         io.delta.kernel.types.FieldMetadata.builder();
-
     CollectionConverters.MapHasAsJava(sparkMetadata.map())
         .asJava()
         .forEach(

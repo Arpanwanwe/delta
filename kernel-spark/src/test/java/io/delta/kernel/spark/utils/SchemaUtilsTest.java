@@ -24,6 +24,7 @@ import io.delta.kernel.types.ArrayType;
 import io.delta.kernel.types.BinaryType;
 import io.delta.kernel.types.BooleanType;
 import io.delta.kernel.types.ByteType;
+import io.delta.kernel.types.CollationIdentifier;
 import io.delta.kernel.types.DataType;
 import io.delta.kernel.types.DateType;
 import io.delta.kernel.types.DecimalType;
@@ -168,7 +169,75 @@ public class SchemaUtilsTest {
     assertEquals(expectedSparkSchema, actualSparkSchema);
   }
 
-  static Stream<Arguments> nullInPrimitiveArraysProvider() {
+  @Test
+  public void testStringWithDefaultCollationPasses() {
+    StringType defaultString = new StringType();
+    SchemaUtils.convertKernelDataTypeToSparkDataType(defaultString);
+  }
+
+  @Test
+  public void testStringWithNonDefaultCollationThrows() {
+    StringType stringWithCollation = new StringType("UNICODE.UNICODE_CI");
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> SchemaUtils.convertKernelDataTypeToSparkDataType(stringWithCollation));
+    assertTrue(exception.getMessage().contains("non-default collation"));
+    assertTrue(exception.getMessage().contains("UTF8_BINARY"));
+    assertTrue(exception.getMessage().contains("file path"));
+  }
+
+  @Test
+  public void testArrayWithNonDefaultCollationStringThrows() {
+    StringType stringWithCollation = new StringType("UNICODE.UNICODE_CI");
+    ArrayType arrayOfCollatedStrings =
+        new ArrayType(stringWithCollation, true /* containsNull */);
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> SchemaUtils.convertKernelDataTypeToSparkDataType(arrayOfCollatedStrings));
+    assertTrue(exception.getMessage().contains("non-default collation"));
+  }
+
+  @Test
+  public void testMapWithNonDefaultCollationStringKeyThrows() {
+    StringType stringWithCollation = new StringType("UNICODE.UNICODE_CI");
+    MapType mapWithCollatedKey =
+        new MapType(stringWithCollation, IntegerType.INTEGER, false /* valueContainsNull */);
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> SchemaUtils.convertKernelDataTypeToSparkDataType(mapWithCollatedKey));
+    assertTrue(exception.getMessage().contains("non-default collation"));
+  }
+
+  @Test
+  public void testMapWithNonDefaultCollationStringValueThrows() {
+    StringType stringWithCollation = new StringType("UNICODE.UNICODE_CI");
+    MapType mapWithCollatedValue =
+        new MapType(IntegerType.INTEGER, stringWithCollation, false /* valueContainsNull */);
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> SchemaUtils.convertKernelDataTypeToSparkDataType(mapWithCollatedValue));
+    assertTrue(exception.getMessage().contains("non-default collation"));
+  }
+
+  @Test
+  public void testStructWithNonDefaultCollationStringFieldThrows() {
+    StringType stringWithCollation = new StringType("UNICODE.UNICODE_CI");
+    StructType structWithCollatedField =
+        new StructType()
+            .add("id", IntegerType.INTEGER, true)
+            .add("name", stringWithCollation, false);
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> SchemaUtils.convertKernelDataTypeToSparkDataType(structWithCollatedField));
+    assertTrue(exception.getMessage().contains("non-default collation"));
+  }
+
+  static Stream nullInPrimitiveArraysProvider() {
     return Stream.of(
         Arguments.of(
             "Long",
@@ -199,7 +268,6 @@ public class SchemaUtilsTest {
 
   @Test
   public void testSchemaRoundTripWithFieldMetadata() {
-    // Schema with field metadata (e.g., column mapping)
     org.apache.spark.sql.types.StructType sparkSchema =
         new org.apache.spark.sql.types.StructType()
             .add(
@@ -222,11 +290,9 @@ public class SchemaUtilsTest {
                     .putString("delta.columnMapping.physicalName", "col-abc-123")
                     .build());
 
-    // Verify Spark → Kernel conversion
     StructType actualKernelSchema = SchemaUtils.convertSparkSchemaToKernelSchema(sparkSchema);
     assertEquals(expectedKernelSchema, actualKernelSchema);
 
-    // Verify Kernel → Spark conversion
     org.apache.spark.sql.types.StructType sparkSchema2 =
         SchemaUtils.convertKernelSchemaToSparkSchema(actualKernelSchema);
     assertEquals(sparkSchema, sparkSchema2);
@@ -241,15 +307,9 @@ public class SchemaUtilsTest {
     assertEquals(sparkDataType, toSpark);
   }
 
-  ////////////////////////////////
-  // Field Metadata Tests       //
-  ////////////////////////////////
-
-  static Stream<Arguments> metadataTypesProvider() {
+  static Stream metadataTypesProvider() {
     return Stream.of(
-        // Empty
         Arguments.of("Empty", Metadata.empty(), FieldMetadata.empty()),
-        // Primitives
         Arguments.of(
             "Long",
             new MetadataBuilder().putLong("id", 123L).build(),
@@ -270,7 +330,6 @@ public class SchemaUtilsTest {
             "Null",
             new MetadataBuilder().putNull("empty").build(),
             FieldMetadata.builder().putNull("empty").build()),
-        // Arrays
         Arguments.of(
             "LongArray",
             new MetadataBuilder().putLongArray("ids", new long[] {1L, 2L, 3L}).build(),
@@ -278,7 +337,9 @@ public class SchemaUtilsTest {
         Arguments.of(
             "DoubleArray",
             new MetadataBuilder().putDoubleArray("scores", new double[] {1.1, 2.2, 3.3}).build(),
-            FieldMetadata.builder().putDoubleArray("scores", new Double[] {1.1, 2.2, 3.3}).build()),
+            FieldMetadata.builder()
+                .putDoubleArray("scores", new Double[] {1.1, 2.2, 3.3})
+                .build()),
         Arguments.of(
             "BooleanArray",
             new MetadataBuilder()
@@ -291,7 +352,6 @@ public class SchemaUtilsTest {
             "StringArray",
             new MetadataBuilder().putStringArray("names", new String[] {"a", "b", "c"}).build(),
             FieldMetadata.builder().putStringArray("names", new String[] {"a", "b", "c"}).build()),
-        // Nested
         Arguments.of(
             "NestedMetadata",
             new MetadataBuilder()
@@ -299,9 +359,9 @@ public class SchemaUtilsTest {
                 .build(),
             FieldMetadata.builder()
                 .putFieldMetadata(
-                    "inner", FieldMetadata.builder().putString("nested", "value").build())
+                    "inner",
+                    FieldMetadata.builder().putString("nested", "value").build())
                 .build()),
-        // Metadata Array
         Arguments.of(
             "MetadataArray",
             new MetadataBuilder()
@@ -320,7 +380,6 @@ public class SchemaUtilsTest {
                       FieldMetadata.builder().putString("name", "second").build()
                     })
                 .build()),
-        // Complex (multiple types mixed)
         Arguments.of(
             "ComplexMetadata",
             new MetadataBuilder()
